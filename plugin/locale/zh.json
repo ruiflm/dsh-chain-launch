@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "链式启动",
+    "description": "只读查看本机 DSH 链式启动系统：项目、会话代号、角色与路由匹配；不执行实际派发。",
+    "detail": "docs/DETAIL.md"
+  }
+}

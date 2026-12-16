@@ -1,0 +1,9 @@
+{
+  "projects": [
+    {"code": "P01", "name": "example-project", "path": "/absolute/path/to/example-project"}
+  ],
+  "sessions": [
+    {"code": "P01-S01", "project_code": "P01", "id": "session-example-0001", "title": "示例会话", "link_only": false}
+  ],
+  "active_codes": ["P01-S01"]
+}

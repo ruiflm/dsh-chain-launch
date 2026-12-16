@@ -1,0 +1,19 @@
+{
+  "projects": [
+    {
+      "code": "P01",
+      "name": "example-project",
+      "path": "C:/path/to/example-project"
+    }
+  ],
+  "sessions": [
+    {
+      "code": "P01-S01",
+      "project_code": "P01",
+      "id": "session-00000000-0000-0000-0000-000000000000",
+      "title": "示例会话",
+      "link_only": false
+    }
+  ],
+  "active_codes": ["P01-S01"]
+}

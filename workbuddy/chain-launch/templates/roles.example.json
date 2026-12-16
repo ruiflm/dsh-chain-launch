@@ -1,0 +1,9 @@
+{
+  "P01-S01": {
+    "project": "P01",
+    "status": "executable",
+    "main_task": "示例项目维护",
+    "keywords": ["示例", "维护", "review"],
+    "boundary": "只处理示例项目；不跨项目写入"
+  }
+}

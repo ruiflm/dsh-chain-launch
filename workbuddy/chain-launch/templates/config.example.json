@@ -1,0 +1,4 @@
+{
+  "workerCmd": "python3 /path/to/your-worker.py --task-file {prompt_file} --cwd {cwd}",
+  "note": "workerCmd 可选；也可用 --worker-cmd 或 CHAIN_LAUNCH_WORKER_CMD。不要把密钥写进此文件或命令。"
+}

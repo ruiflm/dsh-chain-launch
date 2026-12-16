@@ -1,0 +1,8 @@
+- insert:
+    - id: chain-launch
+      name: 'dsh-chain-launch'
+      config:
+        # Required: absolute path to this deployment's registry directory
+        # (must contain registry.json and roles.json). Alternatively set
+        # CHAIN_LAUNCH_DSH_REGISTRY in the DSH environment.
+        registryDir: ''

@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement for Chain Launch.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What workflow is blocked? Do not include private data.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Compatibility / concurrency risks
+      description: Does this affect dispatch blocking, ledger writes, receipts, or running sessions?

@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Python compile
+        shell: pwsh
+        run: python -m py_compile router/router.py router/dispatcher.py router/request.py scheduler/scheduler.py tools/ledger_io.py
+      - name: Node syntax check
+        shell: pwsh
+        run: node --check plugin/index.js
+      - name: PowerShell syntax check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($f in @('tools/chain-launch-mini.ps1','tools/chain-drive-mini.ps1','tools/dsh-chain-adapter.ps1')) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
+          }
+      - name: Validate example registry JSON
+        shell: pwsh
+        run: |
+          Get-Content registry/registry.example.json -Raw -Encoding UTF8 | ConvertFrom-Json | Out-Null
+          Get-Content registry/roles.example.json -Raw -Encoding UTF8 | ConvertFrom-Json | Out-Null
+          Write-Host 'example JSON valid'
+      - name: Plugin privacy tests
+        shell: pwsh
+        run: node --test tests/plugin-overview.test.mjs
+      - name: Router and ledger regression tests
+        shell: pwsh
+        run: python -B -W ignore::ResourceWarning -m unittest -v tests.test_chain_p1

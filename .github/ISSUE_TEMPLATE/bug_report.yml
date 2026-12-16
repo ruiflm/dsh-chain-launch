@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem with Chain Launch.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "请勿提交密钥、令牌、真实会话内容、个人路径或未脱敏的 registry/台账。Do not paste credentials or private session data."
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: DSH, Chain Launch, Python, Node, PowerShell, OS
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Minimal steps using an isolated/temporary registry
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      description: Remove paths, tokens, session IDs and private task text.

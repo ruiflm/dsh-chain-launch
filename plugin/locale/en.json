@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Chain launch",
+    "description": "Read-only view of the local DSH chain-launch system: projects, session codes, roles, and routing. Does not dispatch work.",
+    "detail": "docs/DETAIL.md"
+  }
+}
