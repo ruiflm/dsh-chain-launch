@@ -14,11 +14,13 @@ async function loadTool() {
     .replace("from '@deepseek-ai/dsh-tools'", "from './stub-tools.mjs'");
   fs.writeFileSync(path.join(work, 'stub-tools.mjs'), 'export function defineTool(x) { return x; }\n');
   fs.writeFileSync(path.join(work, 'plugin-under-test.mjs'), source);
+  fs.copyFileSync(path.join(path.dirname(sourceFile), 'dashboard-core.js'), path.join(work, 'dashboard-core.js'));
   const mod = await import(pathToFileURL(path.join(work, 'plugin-under-test.mjs')).href);
   let tool;
   const ctx = {
     tools: { register(t) { tool = t; } },
     effect(fn) { const it = fn(); it.next(); },
+    inject() {},
   };
   mod.apply(ctx, {});
   return { work, tool };
@@ -77,7 +79,7 @@ test('overview hides private text by default, scopes to project, and keeps count
   const config = { registryDir: reg };
   const mod = await import(pathToFileURL(path.join(work, 'plugin-under-test.mjs')).href);
   let tool2;
-  mod.apply({ tools: { register(t) { tool2 = t; } }, effect(fn) { const it = fn(); it.next(); } }, { ...config, staleSeconds: 60 });
+  mod.apply({ tools: { register(t) { tool2 = t; } }, effect(fn) { const it = fn(); it.next(); }, inject() {} }, { ...config, staleSeconds: 60 });
 
   const p01 = await tool2.execute({ op: 'overview', project: 'P01' });
   const p01Text = JSON.stringify(p01);

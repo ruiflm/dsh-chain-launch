@@ -1,35 +1,30 @@
-# dsh-chain-launch（插件部分）
+# dsh-chain-launch（只读状态与看板插件）
 
-DSH 只读状态插件，提供 `chain_launch` 工具：
+DeepSeek Harness（DSH）0.3.0 线的链式启动只读状态插件：`chain_launch` 工具查看项目、会话代号、角色与路由；附带本地只读/看板 UI。
 
-- `overview`：项目/会话/角色、最近请求与回执、`requestSummary`、`staleCount`、`staleSeconds`；
-- `projects` / `roles`：注册表内容；
-- `route`：关键词路由预览，不派发。
+## 能力
 
-## 配置（必填）
+- `chain_launch op=projects`：列出项目与路径；
+- `chain_launch op=overview [project] [includeDetails=true]`：项目/会话/角色摘要、最近请求/回执与能力绑定状态；默认省略任务/结果正文，`includeDetails=true` 仅返回受控截断预览；
+- `chain_launch op=roles`：角色与关键词；
+- `chain_launch op=route task="…" from="Pxx-Sxx"`：只读路由预览；
+- 本地看板：协作组/成员治理与只读健康展示，不自动派发、不授予权限、不改写 router/dispatcher 策略。
 
-`registryDir` 必须指向包含 `registry.json` 与 `roles.json` 的目录：
+## 安装与配置
 
-- 在 DSH profile 的 `cordis.patch.yml` 的 `config.registryDir` 填写绝对路径；或
-- 设置环境变量 `CHAIN_LAUNCH_DSH_REGISTRY`。
+通过 DSH 插件管理器安装本目录（或发布包），将 `cordis.patch.yml` 中的 `registryDir` 指向你的部署 registry 绝对路径；也可在 DSH 环境设置 `CHAIN_LAUNCH_DSH_REGISTRY`。**未配置时工具明确报错，不回退到任何机器特定路径。**
 
-未配置时工具调用返回明确错误，不回退到任何机器特定路径（这是刻意的可移植性设计）。
+`registryDir` 期望包含 `registry.json`、`roles.json`；你的真实 registry、会话 ID、看板成员表、台账与回执属于运行态，不要提交到仓库或公开日志。
 
-## 派生状态
+## 兼容性
 
-- `pending_or_inflight`：processing/inbox 未超过 staleSeconds；
-- `stale_pending`：超过 staleSeconds，仅告警，不修改队列/不取消任务；
-- `returned_unverified`：已收到回执但未核验执行/授权；
-- `failed`、`done_without_receipt`。
+- DSH `>=0.3.0-rc.1 <0.4.0-0`（Node 24+）；rc.2 / rc.3 已验证基础加载；
+- `chain_launch` 只读；Host 执行器位于独立目录/包，需要显式启用与单独的安全评估。
 
-`returned_unverified` ≠ 已执行/已授权/已验收。插件只读，不派发、不写注册表/台账。
+## 安全
 
-## 隐私默认值（0.1.1）
+- 默认不返回任务/结果正文；
+- 派生状态仅只读展示，不代表执行/授权/验收；
+- 不要在 Issue 或公开日志附真实 registry、会话 ID、回执或凭据。
 
-- `overview` 默认不返回任务/结果正文，仅保留状态、计数与标识；`recentRequests[].details_omitted=true`。
-- 仅当显式传 `includeDetails=true`（或本机配置 `config.includeDetails=true`）时，才返回截断的任务/结果预览。
-- `project=<代号>` 同时过滤 `recentRequests`、`recentReceipts` 与汇总计数，避免把其他项目的摘要带入当前会话上下文。
-
-## 版本
-
-公开包 0.1.1 为内部 DSH 1.4.1 的公开整理版；需要 Node >=24（DSH >=0.3.0-rc.1 <0.4.0-0）。
+License: MIT。详见仓库根目录 [README](../README.md) 与 [SECURITY](../SECURITY.md)。

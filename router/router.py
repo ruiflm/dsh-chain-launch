@@ -19,6 +19,8 @@ CHAIN = os.path.dirname(BASE)
 REG = os.path.join(CHAIN, 'registry')
 DB = os.path.join(REG, 'router.db')
 ADAPTER = os.path.join(CHAIN, 'tools', 'dsh-chain-adapter.ps1')
+BOUND_ADAPTER = os.path.join(CHAIN, 'tools', 'dsh-bound-adapter.ps1')
+CAPABILITY_MODULE = os.path.join(CHAIN, 'tools', 'capability_contract.py')
 LEDGER = os.path.join(os.path.dirname(CHAIN), '链式启动台账.md')
 REGISTRY = os.path.join(REG, 'registry.json')
 ROLES = os.path.join(REG, 'roles.json')
@@ -26,6 +28,7 @@ TOOLS = os.path.join(CHAIN, 'tools')
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 from ledger_io import append_ledger_row
+from capability_contract import CapabilityError, build_dispatch_binding, public_binding_summary, select_effective_permission
 
 
 def load():
@@ -49,6 +52,16 @@ def connect(readonly=False):
       serial INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT UNIQUE, from_code TEXT, to_code TEXT, task TEXT,
       state TEXT, result TEXT, log TEXT, created_at REAL, updated_at REAL)''')
+    # Additive migration: legacy rows keep NULL capability columns and remain
+    # readable as historical, explicitly unbound dispatches.
+    cols = {row[1] for row in con.execute('PRAGMA table_info(dispatches)').fetchall()}
+    if 'capability_envelope_id' not in cols:
+        con.execute('ALTER TABLE dispatches ADD COLUMN capability_envelope_id TEXT')
+    if 'capability_sha256' not in cols:
+        con.execute('ALTER TABLE dispatches ADD COLUMN capability_sha256 TEXT')
+    if 'capability_attestation_ok' not in cols:
+        con.execute('ALTER TABLE dispatches ADD COLUMN capability_attestation_ok INTEGER')
+    con.commit()
     return con
 
 
@@ -201,8 +214,71 @@ def write_structured_receipt(json_receipt, payload):
             pass
 
 
+def cmd_dispatch_host(args, top, cands, detected):
+    """S2 dsh-host-bound dispatch. Uses isolated receipts DB; never calls the legacy PowerShell adapter."""
+    path, raw, envelope, sha = detected
+    runtime, model = envelope.get('runtime') or {}, envelope.get('model') or {}
+    if args.dry_run:
+        print(json.dumps({'code': f"{args.source}-H-preview-{top['code']}", 'selected': top, 'candidates': cands,
+                          'dry_run': True, 'runtime_kind': 'dsh-host-bound', 'envelope_sha256': sha,
+                          'provider': model.get('provider'), 'model': model.get('model'), 'preset': runtime.get('agent_preset'),
+                          'permission_mode': runtime.get('permission_mode'), 'approval_policy': runtime.get('approval_policy'),
+                          'note': 'host-bound dry-run：不占用序列、不写独立账本/台账、不调用 Host'}, ensure_ascii=False, indent=2))
+        return
+    control = os.environ.get('CHAIN_LAUNCH_HOST_BRIDGE_CONTROL') or os.path.join(REG, 'host-bridge-control.json')
+    receipts_path = os.environ.get('CHAIN_LAUNCH_HOST_RECEIPTS_DB') or os.path.join(REG, 'host_bound_dispatches.db')
+    try:
+        from host_bound_dispatch_service import execute_host_bound_dispatch
+        timeout_seconds = int(getattr(args, 'timeout', None) or runtime.get('timeout_seconds') or 120)
+        out = execute_host_bound_dispatch(registry_dir=REG, receipts_path=receipts_path, target_code=top['code'],
+                                          source_code=args.source, task=args.task, criteria=args.criteria,
+                                          control_file=control, timeout_seconds=timeout_seconds)
+    except Exception as e:
+        print(json.dumps({'ok': False, 'executed': False, 'runtime_kind': 'dsh-host-bound', 'errorCode': getattr(e, 'code', 'HOST_BOUND_ROUTER_FAILURE')}, ensure_ascii=False))
+        sys.exit(8)
+    if not out.get('ok'):
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        sys.exit(1)
+    code = out['code']
+    receipt_dir = os.path.join(REG, 'host-bound-receipts')
+    os.makedirs(receipt_dir, exist_ok=True)
+    receipt_path = os.path.join(receipt_dir, code + '.md')
+    try:
+        with open(receipt_path, 'x', encoding='utf-8', newline='\n') as f:
+            f.write(out['receipt_draft'] + f"\n\n- envelope_sha256: {sha}\n- child_session_id: {out.get('temporary_session_id')}\n- evidence_hash: {out['attestation'].get('evidenceHash')}\n")
+            f.flush(); os.fsync(f.fileno())
+    except FileExistsError:
+        out['receipt_file_note'] = 'exists-not-overwritten'
+    out['receipt_file'] = receipt_path
+    try:
+        row = out.get('receipt_record') or {}
+        append_ledger('C-AUTO', str(row.get('serial', 'HOST')), f"TRIGGER {code}", top['code'], '已完成', args.task[:100].replace('|', '/'), code + '.md')
+    except Exception as e:
+        print('WARN host-bound ledger append failed: ' + type(e).__name__, file=sys.stderr)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
 def cmd_dispatch(args):
     top, cands = choose(args.task, args.source, args.to, args.force)
+    # S2 host-bound branch: detected only from real schema2/bound/dsh-host-bound envelope bytes.
+    try:
+        from router_host_dispatch import detect_host_bound_envelope
+        detected_host = detect_host_bound_envelope(REG, top['code'])
+    except Exception:
+        detected_host = None
+    if detected_host is not None:
+        return cmd_dispatch_host(args, top, cands, detected_host)
+    target_path = project_path(top['code'])
+    # Architecture gate: admission happens before dry-run reporting or any write.
+    # Missing/drifted target capability => fail closed; never use generic headless.
+    try:
+        binding = build_dispatch_binding(REG, top['code'], args.source, target_path,
+                                         requested_permission=args.permission_mode, verify_runtime=True)
+    except CapabilityError as e:
+        print(json.dumps({'ok': False, 'code': e.code, 'message': e.message, 'target': top['code'],
+                          'executed': False, 'dry_run': bool(args.dry_run)}, ensure_ascii=False, indent=2))
+        sys.exit(8)
+    cap_summary = public_binding_summary(binding)
     if args.dry_run:
         con = connect(readonly=True)
         serial = 1
@@ -210,7 +286,7 @@ def cmd_dispatch(args):
             serial = con.execute('SELECT COALESCE(MAX(serial),0)+1 FROM dispatches').fetchone()[0]
             con.close()
         code = f"{args.source}-{serial:03d}-{top['code']}"
-        print(json.dumps({'code': code, 'selected': top, 'candidates': cands, 'dry_run': True,
+        print(json.dumps({'code': code, 'selected': top, 'candidates': cands, 'dry_run': True, 'capability': cap_summary,
                           'note': 'dry-run 不占用正式序列、不写台账'}, ensure_ascii=False, indent=2))
         return
     con = connect()
@@ -270,17 +346,26 @@ def cmd_dispatch(args):
             payload['notice'] = write_concurrency_notice(args.source, top['code'], policy, payload['concurrent_warnings'], args.task)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         sys.exit(2)
+    envelope = binding['envelope']
+    effective_mode = binding['effective_permission_mode']
+    env_timeout = int(envelope['limits']['timeout_seconds'])
+    effective_timeout = max(1, min(int(args.timeout) if args.timeout is not None else env_timeout, env_timeout))
+    _, role_defs = load()
+    target_boundary = str(role_defs.get(top['code'], {}).get('boundary') or '按受派会话绑定能力与职责边界执行')
     disp_path = os.path.join(REG, 'dispatches', code + '.md')
     os.makedirs(os.path.dirname(disp_path), exist_ok=True)
     disp = f'''# 派发任务 {code}
 
 - 派发方：{args.source}
-- 受派方：{top['code']}（主任务：{top['main_task']}）
+- 受派方（目标锚点）：{top['code']}（主任务：{top['main_task']}）
 - 临时会话编号：{code}
 - 任务：{args.task}
 - 判据：{args.criteria}
-- 边界：{args.criteria and '按主任务边界；只读/不越界；不改其他项目' or '按主任务边界'}
-- 驱动：DSH headless（独立 DSH_HOME）
+- 受派会话职责边界：{target_boundary}
+- 执行能力绑定：{cap_summary['envelope_id']} rev {cap_summary['revision']}，受派会话模型 {cap_summary['model']['provider']}/{cap_summary['model']['model']}
+- 能力信封摘要：{binding['envelope_sha256']}
+- 生效权限：{effective_mode}；审批策略：{envelope['runtime']['approval_policy']}
+- 驱动：DSH target-bound profile `{envelope['runtime']['profile']}`（不使用通用 headless）
 '''
     with open(disp_path, 'x', encoding='utf-8', newline='\n') as df:
         df.write(disp)
@@ -288,33 +373,33 @@ def cmd_dispatch(args):
         os.fsync(df.fileno())
     append_ledger('C-AUTO', str(serial), f'TRIGGER {code}', top['code'], '待回流',
                   args.task[:100].replace('|', '/'), code + '.md')
-    prompt = f'''你是临时派发会话 {code}。
-派发方：{args.source}；受派方：{top['code']}（主任务：{top['main_task']}）。
+    prompt = f'''你是链式启动的协同临时会话 {code}，不是 {top['code']} 原会话；不得冒充 {top['code']}。
+派发方：{args.source}。
+受派方目标锚点：{top['code']}（主任务：{top['main_task']}；职责边界：{target_boundary}）。
+你的能力、规则、工具/技能、运行模型与权限均由受派会话绑定的能力信封 {cap_summary['envelope_id']} rev {cap_summary['revision']} 框定；不得借用派发方能力或请求更高权限。
 任务：{args.task}
-判据：{args.criteria}
-你是临时执行会话，不是 {top['code']} 原会话；回执署名必须是 {code}，不得冒充 {top['code']}。
-完成后只回 RECEIPT 四要素（结论/证据/未办/边界）；只读，不改文件。'''
-    path = project_path(top['code'])
-    cmd = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ADAPTER,
-           'run', '--dir', path, '--permission-mode', args.permission_mode,
-           '--max-steps', '40', '-p', '--output-format', 'json']
+验收判据：{args.criteria}
+仅可在绑定权限 {effective_mode} 与受派职责边界内执行。完成后只回 RECEIPT 四要素（承接状态/结论或证据/未办/边界），回执署名必须是 {code}。'''
+    cmd = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', BOUND_ADAPTER,
+           'run', '--code', code, '--envelope', binding['envelope_path'], '--envelope-sha256', binding['envelope_sha256'],
+           '--dir', target_path, '--permission-mode', effective_mode, '-p', '--output-format', 'json']
     stdout, stderr = '', ''
     timed_out = False
     spawn_error = False
     try:
-        p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=args.timeout)
+        p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=effective_timeout)
         raw_rc, stdout, stderr = p.returncode, p.stdout or '', p.stderr or ''
     except subprocess.TimeoutExpired as e:
         timed_out = True
         raw_rc = 124
         stdout = e.stdout.decode('utf-8', 'replace') if isinstance(e.stdout, bytes) else (e.stdout or '')
         stderr = e.stderr.decode('utf-8', 'replace') if isinstance(e.stderr, bytes) else (e.stderr or '')
-        stderr = (stderr + '\n' if stderr else '') + f'adapter timed out after {args.timeout}s'
+        stderr = (stderr + '\n' if stderr else '') + f'bound adapter timed out after {effective_timeout}s'
     except Exception as e:
         spawn_error = True
         raw_rc = 1
-        stderr = f'adapter spawn failed: {type(e).__name__}: {e}'
-    result, adapter_exit, adapter_is_error, parsed_result = '', None, True, False
+        stderr = f'bound adapter spawn failed: {type(e).__name__}: {e}'
+    result, adapter_exit, adapter_is_error, parsed_result, attestation = '', None, True, False, None
     for line in reversed(stdout.splitlines()):
         if line.strip().startswith('{'):
             try:
@@ -324,15 +409,36 @@ def cmd_dispatch(args):
                 result = str(j.get('result') or '')
                 adapter_exit = int(j.get('exit')) if j.get('exit') is not None else None
                 adapter_is_error = bool(j.get('is_error'))
+                attestation = j.get('attestation') if isinstance(j.get('attestation'), dict) else None
                 parsed_result = True
                 break
             except Exception:
                 pass
     if timed_out and not result:
-        result = f'ADAPTER_TIMEOUT after {args.timeout}s'
+        result = f'ADAPTER_TIMEOUT after {effective_timeout}s'
     elif spawn_error and not result:
         result = stderr
-    state = 'done' if (raw_rc == 0 and parsed_result and adapter_exit == 0 and not adapter_is_error and not timed_out) else 'failed'
+    expected = binding['attestation_expected']
+    att_ok = bool(
+        isinstance(attestation, dict)
+        and attestation.get('target_code') == top['code']
+        and attestation.get('temporary_code') == code
+        and attestation.get('envelope_id') == expected['envelope_id']
+        and int(attestation.get('revision') or -1) == expected['revision']
+        and attestation.get('envelope_sha256') == expected['envelope_sha256']
+        and attestation.get('profile_digest_sha256') == expected['profile_digest_sha256']
+        and attestation.get('permission_mode') == effective_mode
+        and int(attestation.get('profile_files_verified') or 0) >= 1
+    )
+    if parsed_result and not att_ok:
+        stderr = (stderr + '\n' if stderr else '') + 'CAPABILITY_ATTESTATION_INVALID: target-bound runtime attestation missing or mismatched'
+        print('WARN CAPABILITY_ATTESTATION_INVALID: target-bound runtime attestation missing or mismatched', file=sys.stderr)
+    state = 'done' if (raw_rc == 0 and parsed_result and adapter_exit == 0 and not adapter_is_error and not timed_out and att_ok) else 'failed'
+    capability_record = {
+        **expected, 'target_code': top['code'], 'effective_permission_mode': effective_mode,
+        'expected_model': cap_summary['model'], 'approval_policy': cap_summary['approval_policy'],
+        'attestation_verified': att_ok, 'runtime_attestation': attestation if att_ok else None,
+    }
     receipt_dir = os.path.join(REG, 'receipts')
     receipt_path, json_path = '', ''
     try:
@@ -340,20 +446,21 @@ def cmd_dispatch(args):
         json_path = os.path.splitext(receipt_path)[0] + '.json'
     except Exception as e:
         print('WARN receipt markdown write failed: ' + str(e), file=sys.stderr)
-    # Additive structured receipt (UTF-8, atomic, never overwrites). Failure is fail-open.
+    # Structured receipt carries the target capability fingerprint + runtime attestation.
     if receipt_path:
         try:
             payload = {'schema_version': '1', 'receipt_code': code, 'from': args.source, 'to': top['code'], 'state': state,
                        'derived_state': 'failed' if state == 'failed' else 'returned_unverified',
                        'exit': raw_rc, 'started_at': now, 'finished_at': time.time(),
                        'result_chars': len(result), 'result_summary': result[:1200],
-                       'dispatch_file': disp_path, 'receipt_file': receipt_path, 'detail_path': receipt_path}
+                       'dispatch_file': disp_path, 'receipt_file': receipt_path, 'detail_path': receipt_path,
+                       'capability': capability_record}
             write_structured_receipt(json_path, payload)
         except Exception as e:
             json_path = ''
             print('WARN structured receipt write failed: ' + str(e), file=sys.stderr)
-    con.execute('UPDATE dispatches SET state=?,result=?,log=?,updated_at=? WHERE serial=?',
-                (state, result[:3000], stderr[-1000:], time.time(), serial))
+    con.execute('UPDATE dispatches SET state=?,result=?,log=?,updated_at=?,capability_envelope_id=?,capability_sha256=?,capability_attestation_ok=? WHERE serial=?',
+                (state, result[:3000], stderr[-1000:], time.time(), expected['envelope_id'], expected['envelope_sha256'], 1 if att_ok else 0, serial))
     con.commit()
     con.close()
     append_ledger('C-AUTO', str(serial), f'RECEIPT {code}', code, '已回流' if state == 'done' else '已升级',
@@ -361,7 +468,7 @@ def cmd_dispatch(args):
     print(json.dumps({'code': code, 'selected': top, 'candidates': cands,
                       'exit': raw_rc, 'state': state,
                       'derived_state': 'failed' if state == 'failed' else 'returned_unverified',
-                      'result': result,
+                      'result': result, 'capability': capability_record,
                       'dispatch_file': disp_path, 'receipt_file': receipt_path,
                       'json_receipt': json_path,
                       'concurrent_warnings': concurrent, 'stale_warnings': stale,
@@ -386,7 +493,7 @@ def main():
     s.add_argument('--to'); s.add_argument('--force', action='store_true'); s.set_defaults(func=cmd_route)
     s = sub.add_parser('dispatch'); s.add_argument('--task', required=True); s.add_argument('--from', dest='source', required=True)
     s.add_argument('--to'); s.add_argument('--criteria', default='按 RECEIPT 四要素回执，结论与任务匹配')
-    s.add_argument('--permission-mode', default='read-only'); s.add_argument('--timeout', type=int, default=600)
+    s.add_argument('--permission-mode', default=None); s.add_argument('--timeout', type=int, default=None)
     s.add_argument('--concurrent-policy', choices=['warn', 'block_same_target'], default='warn')
     s.add_argument('--stale-seconds', type=int, default=1800)
     s.add_argument('--max-inflight-total', type=int, default=0)

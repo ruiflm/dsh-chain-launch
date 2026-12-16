@@ -37,7 +37,7 @@ class ChainFixture:
         self.tools_dir = self.chain / "tools"
         self.registry = self.chain / "registry"
         self.tools_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("ledger_io.py", "chain-launch-mini.ps1"):
+        for name in ("ledger_io.py", "capability_contract.py", "chain-launch-mini.ps1"):
             shutil.copy2(LIVE_CHAIN / "tools" / name, self.tools_dir / name)
         self.router_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(LIVE_CHAIN / "router" / "router.py", self.router_dir / "router.py")
@@ -57,6 +57,15 @@ class ChainFixture:
         self.adapter = self.root / "fake-adapter.ps1"
         self.adapter.write_text(r'''
 $mode = $env:FAKE_ADAPTER_MODE
+$code = ''; $modePerm = 'read-only'
+for ($i = 0; $i -lt $args.Count; $i++) {
+    if ($args[$i] -eq '--code') { $code = $args[$i + 1] }
+    if ($args[$i] -eq '--permission-mode') { $modePerm = $args[$i + 1] }
+}
+$parts = @($code -split '-'); $target = ($parts[-2..-1] -join '-')
+$att = @{ target_code = $target; temporary_code = $code; envelope_id = 'test-envelope'; revision = 1
+           envelope_sha256 = ('a' * 64); profile_digest_sha256 = ('b' * 64)
+           permission_mode = $modePerm; profile_files_verified = 1 }
 if ($env:FAKE_ADAPTER_MARKER) { [IO.File]::AppendAllText($env:FAKE_ADAPTER_MARKER, "called`n") }
 $task = [Console]::In.ReadToEnd()
 if ($mode -eq 'slow') { Start-Sleep -Seconds 3 }
@@ -64,12 +73,39 @@ if ($mode -eq 'timeout') { Start-Sleep -Seconds 20 }
 if ($mode -eq 'rc1_exit0') { Write-Output '{"exit":0,"result":"LIAR","is_error":false}'; exit 1 }
 if ($mode -eq 'rc0_exit1') { Write-Output '{"exit":1,"result":"FAILED_RESULT","is_error":true}'; exit 0 }
 if ($mode -eq 'garbage') { Write-Output 'not json'; exit 0 }
-$obj = @{type='result'; subtype='success'; is_error=$false; result=("RECEIPT ok length=" + $task.Length); exit=0}
+$obj = @{type='result'; subtype='success'; is_error=$false; result=("RECEIPT ok length=" + $task.Length); exit=0; attestation=$att}
 Write-Output ($obj | ConvertTo-Json -Compress)
 exit 0
 ''', encoding="ascii")
         self.router = load_module(self.router_dir / "router.py", "router_under_test")
         self.router.ADAPTER = str(self.adapter)
+        self.router.BOUND_ADAPTER = str(self.adapter)
+        fake_envelope_path = self.root / "test-envelope.json"
+        fake_envelope_path.write_text("{}", encoding="utf-8")
+
+        def fake_binding(*_args, **_kwargs):
+            return {
+                "envelope": {"limits": {"timeout_seconds": 30}, "runtime": {"approval_policy": "ask", "profile": "test-profile"}},
+                "effective_permission_mode": "read-only",
+                "envelope_id": "test-envelope",
+                "revision": 1,
+                "envelope_sha256": "a" * 64,
+                "envelope_path": str(fake_envelope_path),
+                "attestation_expected": {
+                    "envelope_id": "test-envelope",
+                    "revision": 1,
+                    "envelope_sha256": "a" * 64,
+                    "profile_digest_sha256": "b" * 64,
+                },
+            }
+
+        self.router.build_dispatch_binding = fake_binding
+        self.router.public_binding_summary = lambda binding: {
+            "envelope_id": binding["envelope_id"],
+            "revision": binding["revision"],
+            "model": {"provider": "test-provider", "model": "test-model"},
+            "approval_policy": "ask",
+        }
         self.ledger = self.root / "ledger.md"
         self.marker = self.root / "adapter-called.txt"
         os.environ["FAKE_ADAPTER_MODE"] = "ok"
@@ -176,7 +212,7 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(len(self.f.ledger_rows()), 2)
         # A missing adapter must also leave no pending row and no missing RECEIPT.
         os.environ["FAKE_ADAPTER_MODE"] = "ok"
-        self.f.router.ADAPTER = str(self.f.root / "not-there.ps1")
+        self.f.router.BOUND_ADAPTER = str(self.f.root / "not-there.ps1")
         code2, out2, err2 = self.f.call(self.f.args(task="spawn fail"))
         self.assertEqual(code2, 0, err2)
         p2 = json.loads(out2)

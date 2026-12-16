@@ -1,0 +1,29 @@
+{
+  "name": "dsh-chain-launch-host-executor",
+  "version": "0.1.0-alpha.1",
+  "private": false,
+  "type": "module",
+  "description": "Experimental DSH Host-native temporary Agent executor for Chain Launch: capability envelopes, direct Host Agent creation, restricted read-only tools, loopback HMAC bridge, attestation and structured receipts.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ruiflm/dsh-chain-launch.git"
+  },
+  "homepage": "https://github.com/ruiflm/dsh-chain-launch#readme",
+  "bugs": {
+    "url": "https://github.com/ruiflm/dsh-chain-launch/issues"
+  },
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "engines": {
+    "node": ">=24",
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

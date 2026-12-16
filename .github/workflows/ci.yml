@@ -42,7 +42,7 @@ jobs:
           Write-Host 'example JSON valid'
       - name: Plugin privacy tests
         shell: pwsh
-        run: node --test tests/plugin-overview.test.mjs
+        run: node --test tests/plugin-overview.test.mjs tests/test_dashboard_core.mjs
       - name: Router and ledger regression tests
         shell: pwsh
         run: python -B -W ignore::ResourceWarning -m unittest -v tests.test_chain_p1

@@ -1,18 +1,33 @@
-# dsh-chain-launch 细节
+# 链式启动看板插件说明
 
-## `overview` 返回要点
+本插件是链式启动的只读视图层：注册 `chain_launch` 工具，并在 DSH Web/桌面端提供本地看板。它不启动临时 Agent、不调用模型、不修改能力信封或派发状态。
 
-- `registry`：指向 `registry.json` 的路径；
-- `projects / sessions / roles / active_codes`：只读注册表；
-- `recentRequests[]`：`stage/id/from/target/state/temp_code/receipt_present/effective_state/age_seconds/stale/at/file`；任务/结果正文默认省略并标 `details_omitted:true`，仅显式 `includeDetails:true` 时附 `task`/`result` 截断预览；
-- `recentReceipts[]`：项目过滤后最近回执 md 文件的名称/时间/字节数；
-- `requestSummary`：按 `effective_state` 计数；
-- `staleCount`、`staleSeconds`（默认 1800，可由配置 `staleSeconds` 覆盖，最小 60）；
-- `detailsIncluded`：本响应是否包含任务/结果预览；
-- `stateNote`：明确 stale 只告警、回执≠执行授权、正文默认省略。
+## 数据来源
 
-## 兼容性
+- registry/roles：由 `registryDir`（或 `CHAIN_LAUNCH_DSH_REGISTRY`）指定，部署方自备；
+- 可选看板成员表：部署方本地 registry 目录下的运行态文件（不入库）；
+- 最近请求/回执：部署 registry 中的运行态目录，由只读代码在响应时派生；
+- 能力绑定状态：读取目标能力信封目录的元数据，仅用于显示，不办理准入。
 
-- `registryDir`：`config.registryDir` 优先，其次 `CHAIN_LAUNCH_DSH_REGISTRY`；
-- 运行环境：DSH 0.3.0-rc.1 及以上、Node 24；
-- 只读，不写注册表/队列/回执；正文与最近请求/回执按 `project` 过滤。
+## 隐私设计
+
+- `overview` 默认省略任务、结果、驱动/原文等正文；
+- 只有显式 `includeDetails=true` 才返回有限长度的截断预览，并受 `project` 过滤；
+- 看板不返回内部临时会话 ID、任务/结果正文或日志原文；
+- 错误只返回稳定错误码与可操作提示，不泄露本机敏感路径。
+
+## 协作组看板
+
+成员表 schema v2 支持多协作组：每组可独立设置协作模式/中心/权限策略/上下文档位。该功能仅为看板治理元数据：
+
+- 不改变 router/dispatcher 的执行/授权策略；
+- 不自动派发、不缩减上下文、不删除台账；
+- 旧版单板配置在内存中兼容读取，只有显式编辑才持久化迁移。
+
+## 兼容与边界
+
+- DSH `>=0.3.0-rc.1 <0.4.0-0`；Node `>=24`；
+- 只读插件不替代 Host 执行器、能力信封、审批或只读沙箱；
+- 不要将真实成员表、会话/项目私有信息或凭据提交到仓库、Issue 或公开日志。
+
+License: MIT。

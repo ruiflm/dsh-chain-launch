@@ -51,8 +51,11 @@ def process(path, opts=None):
         log(res)
         return res
     cmd = [sys.executable, ROUTER, 'dispatch', '--task', data['task'], '--from', src,
-           '--criteria', data.get('criteria') or '按 RECEIPT 四要素回执，结论与任务匹配',
-           '--permission-mode', data.get('permission_mode') or 'read-only']
+           '--criteria', data.get('criteria') or '按 RECEIPT 四要素回执，结论与任务匹配']
+    # Permission defaults come from the target session's bound capability envelope.
+    # A request may only explicitly ask for equal or narrower permission.
+    if data.get('permission_mode'):
+        cmd += ['--permission-mode', data['permission_mode']]
     if data.get('target'):
         cmd += ['--to', data['target']]
     cmd += ['--concurrent-policy', str(opts.get('concurrent_policy', 'warn')),
@@ -68,6 +71,7 @@ def process(path, opts=None):
     ok = p.returncode == 0 and j.get('state') == 'done'
     res = {**base, 'state': 'done' if ok else 'failed', 'exit': p.returncode,
            'temp_code': j.get('code'), 'result': j.get('result', ''),
+           'capability': j.get('capability'), 'failure_code': j.get('code'),
            'stderr': (p.stderr or '')[-1000:], 'at': time.time()}
     dst = 'done' if ok else 'failed'
     json.dump(res, open(os.path.join(REQ_ROOT, dst, rid + '.result.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)

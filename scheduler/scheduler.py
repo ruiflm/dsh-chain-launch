@@ -13,8 +13,8 @@ BASE = os.path.dirname(HERE)  # _chain_launch
 DB = os.path.join(HERE, 'scheduler.db')
 LEDGER = os.path.join(os.path.dirname(BASE), '链式启动台账.md')
 ADAPTER = os.path.join(BASE, 'tools', 'dsh-chain-adapter.ps1')
-HISTORY_CLI = os.environ.get('CHAIN_LAUNCH_CTX_HISTORY', '')
-WS = os.path.join(os.environ.get('USERPROFILE', os.path.expanduser('~')), '.dsh', 'storages', 'workspace.json')
+HISTORY_CLI = os.path.join(os.path.dirname(BASE), '_ctx_history', 'ctx-history.cmd')
+WS = os.path.join(os.environ['USERPROFILE'], '.dsh', 'storages', 'workspace.json')
 TOOLS = os.path.join(BASE, 'tools')
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
@@ -153,25 +153,9 @@ def build_prompt(con, job, project):
 
 
 def dispatch(prompt, project, mode='read-only', timeout=600):
-    cmd = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ADAPTER,
-           'run', '--dir', project['path'], '--permission-mode', mode,
-           '--max-steps', '40', '-p', '--output-format', 'json']
-    t0 = time.time()
-    p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
-    sec = round(time.time() - t0, 2)
-    result, subtype = '', None
-    lines = [l for l in (p.stdout or '').splitlines() if l.strip()]
-    for line in reversed(lines):
-        if line.strip().startswith('{'):
-            try:
-                j = json.loads(line)
-                result = str(j.get('result') or '')
-                subtype = j.get('subtype')
-                break
-            except Exception:
-                pass
-    return {'exit': p.returncode, 'seconds': sec, 'result': result, 'subtype': subtype,
-            'stdout': (p.stdout or '')[-2000:], 'stderr': (p.stderr or '')[-2000:]}
+    # Retired: this generic headless path bypassed target-session capability binding.
+    # It is intentionally unreachable; use orchestrator + router instead.
+    raise RuntimeError('LEGACY_SCHEDULER_RETIRED: 通用 headless 调度已退役；请使用 _chain_launch/orchestrator 与受派能力绑定 router。')
 
 
 def ledger_row(chain, jump, doc, owner, state, note, checkpoint, driver='scheduler'):
@@ -226,6 +210,12 @@ def cmd_plan(args):
 
 
 def cmd_run(args):
+    # Hard stop before schema/db writes or process spawn, including legacy dry-run:
+    # its dry-run is not a valid capability-bound orchestrator plan.
+    print(json.dumps({'ok': False, 'code': 'LEGACY_SCHEDULER_RETIRED', 'executed': False,
+                      'message': '旧 scheduler 通用 headless 执行路径已退役，绕过受派会话能力准入。请使用 _chain_launch/orchestrator：提交受派组任务 → 校验不可变 DAG → 批准 → 经 router 能力绑定派发。既有 scheduler.db 数据只读保留，不自动迁移或执行。'},
+                     ensure_ascii=False, indent=2))
+    sys.exit(8)
     con = connect(); schema(con)
     executed = []
     for p in topo_projects(con):

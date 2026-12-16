@@ -2,6 +2,27 @@
 
 All notable changes to Chain Launch are documented here. Format follows Keep a Changelog; versions follow SemVer.
 
+## [0.2.0-alpha] - 2026-12-17
+
+### Added
+- **Experimental Host-native executor** (`plugin-host-executor/`, `0.1.0-alpha.1`): creates a fresh temporary Agent through DSH Host services with a target-bound capability envelope (`schema_version: 2`, `runtime.kind: dsh-host-bound`), preset/model/permission preflight, restricted read-only tools, loopback HMAC bridge, structured attestation and disposable lifecycle cleanup.
+- **Host-bound router branch** and Python control-plane helpers: `host_bridge_client.py`, `host_dispatch_adapter.py`, `router_host_dispatch.py`, `host_bound_receipts.py`, `host_bound_dispatch_service.py`, `host_bound_status.py`.
+- **Independent host-bound receipts DB** (`host_bound_dispatches.db`) and receipt files; historical failures are preserved; a verified lifecycle returns `verified=true`, `disposed=true`, `queuedAfterDispose=0`.
+- **Group orchestration MVP** (`orchestrator/`): manual immutable DAG validation, fixed approval, capability admission per node, leases, retry/escalation, status and summary; nodes execute only through the router.
+- **Read-only status/dashboard plugin 1.8.1**: local dashboard, capability binding status, collaboration groups (board governance metadata only), privacy-preserving overview.
+- **User-mode read hardening prototype** in host executor: bigint dev/ino/nlink checks, post-open fstat identity, same-fd reads, size/mtime rechecks, directory stability checks and path/content policy errors.
+
+### Changed
+- Legacy generic headless adapter is no longer the recommended production dispatch path; `scheduler.py` is retired and fails closed with `LEGACY_SCHEDULER_RETIRED`.
+- Docs updated for Host-native execution, explicit worker profiles, DSH rc.2/rc.3 compatibility and the alpha security boundary.
+
+### Security / compatibility notes
+- **Not kernel-level TOCTOU/no-reparse safe**: read tools use user-mode mitigations only; use only in controlled trusted workspaces.
+- DSH `0.3.0-rc.3` enables `ui-cua` by default. Its `cua_run_code` can bypass ordinary `tools.restrict`; target-bound worker profiles must disable `ui-cua` (or use a CUA-free composition) before strict attestation can pass.
+- `cancel` does not drop pending inbox; cleanup requires explicit queue removal/lifecycle handling and verification.
+- Loopback HTTP bridge remains alpha; worker start/stop is manual; automatic worker-control scripts were removed after failing validation.
+- Real-host validation was limited to minimal harmless dispatch (`LAB_OK` on rc.2 and `RC3_PROD_OK` on rc.3); this is not a broad production security certification.
+
 ## [0.1.1] - 2026-12-16
 
 ### Security

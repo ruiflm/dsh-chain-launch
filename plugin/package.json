@@ -1,9 +1,9 @@
 {
   "name": "dsh-chain-launch",
-  "version": "0.1.1",
+  "version": "1.8.1",
   "private": false,
   "type": "module",
-  "description": "Chain Launch (链式启动) read-only status plugin for DeepSeek Harness: projects, session codes, roles, routing, and stale/requeue hints.",
+  "description": "Chain Launch (链式启动) read-only status and local dashboard plugin for DeepSeek Harness: projects, session codes, roles, routing, capability binding status and collaboration board.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,11 +16,14 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
+    "client.js",
+    "dashboard-core.js",
     "cordis.patch.yml",
     "locale",
     "docs",
@@ -37,6 +40,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }

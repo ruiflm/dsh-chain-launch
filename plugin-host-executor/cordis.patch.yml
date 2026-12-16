@@ -1,0 +1,7 @@
+- insert:
+    - id: chain-launch-host-executor
+      name: 'dsh-chain-launch-host-executor'
+      config:
+        # Opt-in alpha: disabled by default. Configure controlFile and envelopesDir
+        # in your target-bound worker profile before setting enabled: true.
+        enabled: false
