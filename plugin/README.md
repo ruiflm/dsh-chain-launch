@@ -1,30 +1,49 @@
-# dsh-chain-launch（只读状态与看板插件）
+# 链式启动 · Chain Launch for DeepSeek Harness
 
-DeepSeek Harness（DSH）0.3.0 线的链式启动只读状态插件：`chain_launch` 工具查看项目、会话代号、角色与路由；附带本地只读/看板 UI。
+`dsh-chain-launch` 是 DeepSeek Harness（DSH）的**治理看板与只读查询插件**。默认首页是分组态势速览：组卡只保留状态与最近路线，会话行只保留代号、标题与状态；职责、项目成员、绑定与操作的完整信息在点击后的弹窗中按需查看。能力绑定、Host 执行证据、回执台账与上下文审计收纳在「治理与证据」中。
 
-## 能力
+当前版本：**1.17.0-beta.1**。插件只读业务真相源与台账封存索引，不授予权限、不自动派发、不重试、不启动 worker、不自动封存。所有看板元数据写入仅限独立的 `chain-launch-board.json` 文件。
 
-- `chain_launch op=projects`：列出项目与路径；
-- `chain_launch op=overview [project] [includeDetails=true]`：项目/会话/角色摘要、最近请求/回执与能力绑定状态；默认省略任务/结果正文，`includeDetails=true` 仅返回受控截断预览；
-- `chain_launch op=roles`：角色与关键词；
-- `chain_launch op=route task="…" from="Pxx-Sxx"`：只读路由预览；
-- 本地看板：协作组/成员治理与只读健康展示，不自动派发、不授予权限、不改写 router/dispatcher 策略。
+## 功能
+
+| 领域 | 能力 |
+|---|---|
+| 分组态势速览 | 组卡显示状态、组名、最近路线与时间；点击后弹窗查看模式/中心、统计、成员、绑定与阻断口径，再决定是否聚焦该组会话 |
+| 会话按需详情 | 默认单列紧凑行；点击后查看自登记职责/功能、多项目、角色、能力绑定、统计与边界 |
+| 会话卡片 | 按项目/分组/参与类型筛选；按代号、标题、标签、职责、功能搜索；按分组折叠；浏览器本地记忆视图 |
+| 自登记 | 每会话独立的 `session-registrations/<CODE>.json` 声明职责、功能与项目成员关系 |
+| 多项目 | 已自登记会话以 `projects[]` 为成员关系来源，可属于 0/1/多个项目 |
+| 协作分组 | 独立的分组、模式、中心/协调者与上下文口径 |
+| 能力与绑定 | 各目标的信封、模型/provider、profile、`read_policy`、绑定/未绑定/部分准入状态与历史回执证明 |
+| Host 原生执行 | 只读展示已验证/未验证/失败/在飞统计、脱敏工具调用元数据、回执、释放与队列清理证明 |
+| 历史与审计 | 历史派发、能力证明、回执/台账指标、L0–L3 上下文审计与只读诊断 |
+| 台账封存 | 只读校验哈希链与封存段；有索引时按封存段与活跃尾部合并读取，损坏/缺段 fail-closed |
+
+更完整的功能说明见 [`docs/FEATURES.md`](docs/FEATURES.md) 与 [`docs/DETAIL.md`](docs/DETAIL.md)。
 
 ## 安装与配置
 
-通过 DSH 插件管理器安装本目录（或发布包），将 `cordis.patch.yml` 中的 `registryDir` 指向你的部署 registry 绝对路径；也可在 DSH 环境设置 `CHAIN_LAUNCH_DSH_REGISTRY`。**未配置时工具明确报错，不回退到任何机器特定路径。**
+通过 DSH 插件管理器安装本目录或发布包，然后把 `cordis.patch.yml` 的 `config.registryDir` 设为你的 registry 绝对路径；也可以在 DSH 环境中设置 `CHAIN_LAUNCH_DSH_REGISTRY`。
 
-`registryDir` 期望包含 `registry.json`、`roles.json`；你的真实 registry、会话 ID、看板成员表、台账与回执属于运行态，不要提交到仓库或公开日志。
+- `registryDir` 指向包含 `registry.json` 与 `roles.json` 的目录；
+- 未配置时插件不会回退到任何内置路径：Host 查询工具返回明确的配置错误，看板路由不注册；
+- 注册表、会话、项目、看板成员表、台账、回执与凭据属于运行态数据，不包含在插件包或仓库中，也不要提交到公开日志。
 
 ## 兼容性
 
-- DSH `>=0.3.0-rc.1 <0.4.0-0`（Node 24+）；rc.2 / rc.3 已验证基础加载；
-- `chain_launch` 只读；Host 执行器位于独立目录/包，需要显式启用与单独的安全评估。
+- DSH `>=0.3.0-rc.1 <0.5.0-0`（Node `>=24`），支持 DSH 0.3.x 与 0.4 预发布线；
+- 本插件只读；Host 原生执行器位于独立目录/包，需要显式启用与单独的安全评估。
 
-## 安全
+## 安全与边界
 
-- 默认不返回任务/结果正文；
-- 派生状态仅只读展示，不代表执行/授权/验收；
-- 不要在 Issue 或公开日志附真实 registry、会话 ID、回执或凭据。
+- 默认不返回任务/结果正文；`overview` 仅在显式 `includeDetails=true` 时返回受控截断预览；
+- 看板只读展示，不授予执行/派发能力，不自动派发、重试、启动 worker 或修改信封/授权/router；
+- 看板写操作只修改独立 board 文件，不修改 registry、roles、台账或历史证据；
+- 自登记是同一系统用户下的自我声明，不是身份认证；
+- 分支、Issue 或公开日志中不要附真实 registry、会话 ID、回执、台账或凭据。
 
-License: MIT。详见仓库根目录 [README](../README.md) 与 [SECURITY](../SECURITY.md)。
+## 开发与验证
+
+- 插件运行文件：`index.js`、`client.js`、`dashboard-core.js`、`ledger-seal-reader.js`；
+- 公开仓库包含只读插件、Host 执行器、router、orchestrator 与工具；请从仓库根目录阅读整体架构与安全边界；
+- 许可证：MIT。详见仓库根目录 [README](../README.md) 与 [SECURITY](../SECURITY.md)。

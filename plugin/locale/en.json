@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Chain launch",
-    "description": "Read-only view of the local DSH chain-launch system: projects, session codes, roles, and routing. Does not dispatch work.",
+    "description": "Chain launch governance board: self-declared session duties, functions and multi-project memberships, filters, capability bindings and read-only Host execution evidence. Does not dispatch work or grant capabilities.",
     "detail": "docs/DETAIL.md"
   }
 }

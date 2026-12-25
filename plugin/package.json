@@ -1,9 +1,9 @@
 {
   "name": "dsh-chain-launch",
-  "version": "1.8.1",
+  "version": "1.17.0-beta.1",
   "private": false,
   "type": "module",
-  "description": "Chain Launch (链式启动) read-only status and local dashboard plugin for DeepSeek Harness: projects, session codes, roles, routing, capability binding status and collaboration board.",
+  "description": "Chain Launch (链式启动) governance dashboard for DeepSeek Harness: session cards, self-registration, multi-project membership, capability bindings, Host-native execution attestations and receipts.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -24,6 +24,7 @@
     "index.js",
     "client.js",
     "dashboard-core.js",
+    "ledger-seal-reader.js",
     "cordis.patch.yml",
     "locale",
     "docs",
@@ -32,10 +33,10 @@
   ],
   "engines": {
     "node": ">=24",
-    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.1 <0.5.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.1 <0.4.0-0"
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.1 <0.5.0-0"
   },
   "dsh": {
     "bundle": {

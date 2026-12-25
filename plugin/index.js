@@ -132,7 +132,7 @@ export function apply(ctx, config = {}) {
     parameters: {
       op: { type: 'string', required: true, description: '操作：overview 总览（含最近请求/回执只读摘要）；projects 项目列表；roles 角色表；route 只读路由匹配（需要 task）。' },
       task: { type: 'string', description: 'route 的任务文本，用于按关键词匹配最合适的会话' },
-      from: { type: 'string', description: 'route 的发起会话代号（如 P01-S04），可选' },
+        from: { type: 'string', description: 'route 的发起会话代号（如 P0x-Sxx），可选' },
       project: { type: 'string', description: 'overview/roles 可选：只筛选某个项目代号（如 P05）' },
       includeDetails: { type: 'boolean', description: 'overview 可选，默认 false：不返回任务/结果正文；仅显式传 true 时返回截断预览' },
     },

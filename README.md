@@ -24,7 +24,7 @@
 ## 组件
 
 ```text
-plugin/                  只读状态与本地看板插件（chain_launch；要求 DSH 0.3.0 线）
+plugin/                  只读状态与本地看板插件（chain_launch；要求 DSH 0.3.0-rc.1+，含 0.4 预发布线）
 plugin-host-executor/    实验性 Host 原生临时 Agent 执行器（alpha）
 router/                  路由、dry-run、并发护栏、host-bound 分支与结构化回执
 orchestrator/            群组任务编排控制面（DAG / 批准 / 租约 / 状态机）
@@ -37,10 +37,11 @@ workbuddy/chain-launch/  独立 WorkBuddy 技能源（数据根独立）
 
 ### 只读状态插件
 
-`plugin/`（公开包版本 `1.8.1`）注册只读 `chain_launch` 工具并提供本地看板：
+`plugin/`（公开包版本 `1.17.0-beta.1`）注册只读 `chain_launch` 工具并提供本地看板：
 
 - `overview / projects / roles / route`：项目、会话代号、角色与路由预览；
 - 能力绑定状态与协作组看板：只读展示，不自动派发、不授予权限；
+- 治理看板：分组态势速览、会话详情弹窗、自登记职责/功能与多项目成员关系、Host 执行证据、回执与台账封存只读展示；
 - `overview` 默认省略任务/结果正文；仅显式 `includeDetails=true` 返回截断预览，并可按项目过滤；
 - **未配置 `registryDir` 时明确报错，不内置任何机器特定路径。**
 
@@ -121,7 +122,7 @@ router 请求准入 / schema2 能力信封
 ## 版本与发布
 
 - 公开仓库：<https://github.com/ruiflm/dsh-chain-launch>
-- 当前公开代码版本：`0.2.0-alpha`（本快照）；插件包版本 `1.8.1`；Host 执行器 `0.1.0-alpha.1`。
+- 当前公开代码版本：`0.2.0-alpha`（本快照）；插件包版本 `1.17.0-beta.1`；Host 执行器 `0.1.0-alpha.1`。
 - 变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 借鉴与致谢

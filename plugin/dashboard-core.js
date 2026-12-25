@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { readLedgerWithSeals } from './ledger-seal-reader.js';
 
 let DatabaseSync = null;
 try {
@@ -422,6 +423,170 @@ function readDispatchRows(dbPath) {
   }
 }
 
+function readHostDispatchRows(dbPath, receiptDir, nowSeconds, staleSeconds) {
+  const summary = { total: 0, done: 0, failed: 0, active: 0, stale: 0, verified: 0, unverified: 0 };
+  const empty = { available: false, rows: [], summary, warning: null };
+  if (!DatabaseSync) return { ...empty, warning: '当前运行时没有内置 SQLite，Host 原生执行统计已降级。' };
+  if (!fs.existsSync(dbPath)) return empty;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const columns = new Set(db.prepare('PRAGMA table_info(host_bound_dispatches)').all().map((r) => String(r.name)));
+    const need = ['serial', 'code', 'from_code', 'to_code', 'state', 'result', 'created_at', 'updated_at'];
+    if (!need.every((c) => columns.has(c))) return { ...empty, warning: 'Host 原生执行账本结构不完整，统计已降级。' };
+    const col = (name, fallback = 'NULL') => (columns.has(name) ? name : `${fallback} AS ${name}`);
+    const stmt = db.prepare(
+      `SELECT serial,code,from_code,to_code,state,
+        length(COALESCE(result,'')) AS result_chars,created_at,updated_at,
+        ${col('child_session_id')},${col('attestation_json')},${col('evidence_hash')},
+        ${col('error_code')},${col('runtime_kind')}
+       FROM host_bound_dispatches ORDER BY serial DESC LIMIT 1000`,
+    );
+    let receiptNames = new Set();
+    try { receiptNames = new Set(fs.readdirSync(receiptDir).filter((n) => n.toLowerCase().endsWith('.md')).map((n) => n.slice(0, -3))); } catch {}
+    const rows = stmt.all().map((r) => {
+      let att = null;
+      if (typeof r.attestation_json === 'string') { try { att = JSON.parse(r.attestation_json); } catch {} }
+      const state = String(r.state || 'unknown');
+      const verified = state === 'done' && att?.verified === true && att?.kind === 'dsh-host-bound';
+      let effective = state;
+      if (state === 'done') effective = verified ? 'verified' : 'returned_unverified';
+      else if (state === 'pending' || state === 'running') {
+        effective = Math.max(0, nowSeconds - (Number(r.created_at) || 0)) > staleSeconds ? 'stale_pending' : state === 'running' ? 'running' : 'pending_or_inflight';
+      }
+      const visibleTools = Array.isArray(att?.visibleTools) ? att.visibleTools.filter((x) => typeof x === 'string').slice(0, 32) : [];
+      const toolCallDetails = Array.isArray(att?.toolCalls) ? att.toolCalls.filter((c) => c && typeof c === 'object' && typeof c.name === 'string').slice(0, 16).map((c) => ({
+        name: c.name,
+        relative_path: typeof c.relativePath === 'string' ? c.relativePath : null,
+        outcome: c.outcome === 'ok' || c.outcome === 'error' ? c.outcome : null,
+        error_code: typeof c.errorCode === 'string' ? c.errorCode : null,
+        bytes: Number.isSafeInteger(c.bytes) && c.bytes >= 0 ? c.bytes : null,
+      })) : [];
+      return {
+        serial: Number(r.serial) || 0,
+        code: String(r.code || ''),
+        from_code: String(r.from_code || ''),
+        to_code: String(r.to_code || ''),
+        runtime_kind: typeof r.runtime_kind === 'string' ? r.runtime_kind : 'dsh-host-bound',
+        state,
+        effective_state: effective,
+        verified,
+        result_chars: Number(r.result_chars) || 0,
+        has_child_session: typeof r.child_session_id === 'string' && r.child_session_id.length > 0,
+        evidence_hash: typeof r.evidence_hash === 'string' ? r.evidence_hash : null,
+        error_code: typeof r.error_code === 'string' ? r.error_code : null,
+        receipt_md: receiptNames.has(String(r.code || '')),
+        provider: typeof att?.provider === 'string' ? att.provider : null,
+        model: typeof att?.model === 'string' ? att.model : null,
+        preset: typeof att?.preset === 'string' ? att.preset : null,
+        permission_preset: typeof att?.permissionPreset === 'string' ? att.permissionPreset : null,
+        sandbox_mode: typeof att?.sandboxMode === 'string' ? att.sandboxMode : null,
+        approval_policy: typeof att?.approvalPolicy === 'string' ? att.approvalPolicy : null,
+        visible_tools: visibleTools,
+        tool_calls: Array.isArray(att?.toolCalls) ? att.toolCalls.length : (Number.isFinite(Number(att?.toolCalls)) ? Number(att.toolCalls) : null),
+        attestation_schema: Number.isSafeInteger(Number(att?.schema_version)) ? Number(att.schema_version) : null,
+        tool_call_details: toolCallDetails,
+        total_read_bytes: Number.isSafeInteger(att?.totalReadBytes) ? att.totalReadBytes : null,
+        stop_reason: typeof att?.stopReason === 'string' ? att.stopReason : null,
+        disposed: att?.disposed === true,
+        queued_after_dispose: Number.isFinite(Number(att?.queuedAfterDispose)) ? Number(att.queuedAfterDispose) : null,
+        created_at: Number(r.created_at) || 0,
+        updated_at: Number(r.updated_at) || 0,
+        age_seconds: Math.max(0, Math.round(nowSeconds - (Number(r.created_at) || 0))),
+        duration_seconds: Math.max(0, Math.round(((Number(r.updated_at) || Number(r.created_at)) || 0) - (Number(r.created_at) || 0))),
+      };
+    });
+    for (const row of rows) {
+      summary.total += 1;
+      if (row.state === 'done') summary.done += 1;
+      if (row.state === 'failed') summary.failed += 1;
+      if (row.verified) summary.verified += 1;
+      if (row.effective_state === 'returned_unverified') summary.unverified += 1;
+      if (row.state === 'pending' || row.state === 'running') {
+        if (row.effective_state === 'stale_pending') summary.stale += 1; else summary.active += 1;
+      }
+    }
+    return { available: true, rows, summary, warning: null };
+  } catch {
+    return { ...empty, warning: 'host_bound_dispatches.db 暂不可读；Host 原生执行统计已降级。' };
+  } finally {
+    if (db) { try { db.close(); } catch {} }
+  }
+}
+
+function readHostRuntimeControl(controlFile, nowMs = Date.now()) {
+  // Existence/mtime only. Never read, parse or return pairing/origin/session material.
+  try {
+    const st = fs.statSync(controlFile);
+    if (st.isFile()) return { control_observed: true, control_updated_at: isoNow(st.mtimeMs), control_age_seconds: Math.max(0, Math.round((nowMs - st.mtimeMs) / 1000)), state: 'control-observed', interpretation: 'file-exists-mtime-only-not-heartbeat' };
+  } catch {}
+  return { control_observed: false, control_updated_at: null, control_age_seconds: null, state: 'not-observed', interpretation: 'control-file-not-observed' };
+}
+
+const SELF_REG_SESSION_RE = /^[A-Z0-9][A-Z0-9._-]{1,47}$/;
+const SELF_REG_PROJECT_RE = /^[A-Z][A-Z0-9_-]{0,23}$/;
+function readSelfRegistrations(registryDir, warnings) {
+  // Additive per-session declarations. Never edits roles/registry/board and never grants execution capability.
+  const directory = path.join(registryDir, 'session-registrations');
+  const registrations = new Map();
+  let invalid = 0;
+  let entries = [];
+  try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return { registrations, invalid: 0, available: false }; }
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isFile() || !/^[A-Za-z0-9][A-Za-z0-9._-]{1,47}\.json$/.test(entry.name)) continue;
+    const full = path.join(directory, entry.name);
+    try {
+      const stat = fs.statSync(full);
+      if (!stat.isFile() || stat.size > 65536) { invalid += 1; continue; }
+      const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
+      const code = typeof raw?.session_code === 'string' ? raw.session_code.toUpperCase() : '';
+      const safeText = (value, min, max) => typeof value === 'string' && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value) && value.trim().length >= min && value.length <= max;
+      if (raw?.schema_version !== 1 || raw?.registration_kind !== 'self-declared' || !SELF_REG_SESSION_RE.test(code) || path.posix.basename(entry.name, '.json') !== code || !safeText(raw.responsibility, 1, 600) || !Array.isArray(raw.functions) || raw.functions.length < 1 || raw.functions.length > 24 || !raw.functions.every((x) => safeText(x, 1, 100)) || !Array.isArray(raw.projects) || raw.projects.length > 24 || !raw.projects.every((x) => typeof x === 'string' && SELF_REG_PROJECT_RE.test(x)) || (raw.display_name !== undefined && !safeText(raw.display_name, 0, 80)) || typeof raw.updated_at !== 'string' || raw.updated_at.length > 40) { invalid += 1; continue; }
+      const record = Object.freeze({ session_code: code, display_name: raw.display_name || '', responsibility: raw.responsibility.trim(), functions: Object.freeze([...new Set(raw.functions.map((x) => x.trim()))]), projects: Object.freeze([...new Set(raw.projects)]), registration_kind: 'self-declared', updated_at: raw.updated_at });
+      registrations.set(code, record);
+    } catch { invalid += 1; }
+  }
+  if (invalid) warnings.push(`有 ${invalid} 个会话自登记文件无效，已忽略；不影响存量登记与其他会话。`);
+  return { registrations, invalid, available: true };
+}
+
+function readOrchestrationSummary(dbPath) {
+  const empty = { available: false, total_plans: 0, states: {}, total_attempts: 0, verified_attempts: 0, rejected_attempts: 0, recent_plans: [], warning: null };
+  if (!DatabaseSync) return { ...empty, warning: '当前运行时没有内置 SQLite，编排状态统计已降级。' };
+  if (!fs.existsSync(dbPath)) return empty;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => String(r.name)));
+    if (!['plans', 'nodes', 'attempts'].every((t) => tables.has(t))) return { ...empty, warning: '编排账本结构不完整，状态统计已降级。' };
+    const states = {};
+    for (const r of db.prepare('SELECT state,COUNT(*) AS n FROM plans GROUP BY state').all()) states[String(r.state)] = Number(r.n) || 0;
+    const attempts = db.prepare('SELECT COUNT(*) AS total,SUM(CASE WHEN status=\'verified\' THEN 1 ELSE 0 END) AS verified,SUM(CASE WHEN status=\'rejected\' THEN 1 ELSE 0 END) AS rejected FROM attempts').get() || {};
+    const recent = db.prepare(`SELECT p.id AS id,p.state AS state,p.created_at AS created_at,p.finished_at AS finished_at,
+      (SELECT COUNT(*) FROM nodes n WHERE n.plan_id=p.id) AS node_count,
+      (SELECT COUNT(*) FROM nodes n WHERE n.plan_id=p.id AND n.status='verified') AS verified_nodes,
+      (SELECT COUNT(*) FROM attempts a WHERE a.plan_id=p.id) AS attempt_count
+      FROM plans p ORDER BY p.created_at DESC LIMIT 10`).all();
+    return {
+      available: true,
+      total_plans: Object.values(states).reduce((a, b) => a + b, 0),
+      states,
+      total_attempts: Number(attempts.total) || 0,
+      verified_attempts: Number(attempts.verified) || 0,
+      rejected_attempts: Number(attempts.rejected) || 0,
+      recent_plans: recent.map((r) => ({
+        id: String(r.id || ''), state: String(r.state || 'unknown'), created_at: Number(r.created_at) || 0, finished_at: r.finished_at === null || r.finished_at === undefined ? null : Number(r.finished_at) || 0,
+        node_count: Number(r.node_count) || 0, verified_nodes: Number(r.verified_nodes) || 0, attempt_count: Number(r.attempt_count) || 0,
+      })),
+      warning: null,
+    };
+  } catch {
+    return { ...empty, warning: 'orchestration.db 暂不可读；编排状态统计已降级。' };
+  } finally {
+    if (db) { try { db.close(); } catch {} }
+  }
+}
+
 function readReceipts(receiptDir) {
   const md = new Map();
   const json = new Map();
@@ -478,6 +643,110 @@ function effectiveState(row, md, json, nowSeconds, staleSeconds) {
   return row.state || 'unknown';
 }
 
+// Read-only, mechanical four-element hint for source-facing receipt reminders. This is a
+// prompt/observation aid only: it never validates delivery, edits a receipt or closes a task.
+const RECEIPT_ELEMENT_TOKENS = [['conclusion', '结论'], ['evidence', '证据'], ['undone', '未办'], ['boundary', '边界']];
+function inspectReceiptFourElements(dir, name) {
+  try {
+    const full = path.join(dir, name);
+    const stat = fs.statSync(full);
+    if (!stat.isFile()) return { checked: false, missing: [] };
+    const fd = fs.openSync(full, 'r');
+    let text = '';
+    try {
+      const buffer = Buffer.alloc(Math.min(stat.size, 128 * 1024));
+      const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      text = buffer.subarray(0, read).toString('utf8');
+    } finally { fs.closeSync(fd); }
+    return { checked: true, missing: RECEIPT_ELEMENT_TOKENS.filter(([, token]) => !text.includes(token)).map(([key]) => key), truncated: stat.size > 128 * 1024 };
+  } catch { return { checked: false, missing: [] }; }
+}
+
+const REMINDER_PHASE_LABELS = {
+  awaiting_receipt: '待受派方回执',
+  receipt_returned: '回执已回传 · 待派发方核对闭环',
+  receipt_missing: '缺少可核对回执 · 待派发方核对',
+};
+
+/**
+ * Derive source-facing reminders from existing dispatch rows + observed receipt files.
+ * Nothing is persisted, acknowledged automatically, retried or sent to another session.
+ * Pending/running rows stay visible regardless of age; terminal receipts are included only
+ * when their last observation falls within reminderWindowSeconds.
+ */
+function deriveReceiptReminders({ rows, hostRows, receiptSet, receiptDir, hostReceiptDir, nowSeconds, staleSeconds, windowSeconds }) {
+  const reminders = [];
+  const push = (item) => {
+    const phaseLabel = REMINDER_PHASE_LABELS[item.phase];
+    reminders.push({ ...item, phase_label: phaseLabel, needs_source_ack: item.phase === 'receipt_returned' || item.phase === 'receipt_missing' });
+  };
+  for (const row of rows) {
+    if (!row.from_code) continue;
+    const md = receiptSet.md.get(row.code) || null;
+    const json = receiptSet.json.get(row.code) || null;
+    const eff = effectiveState(row, md, json, nowSeconds, staleSeconds);
+    const waiting = row.state === 'pending' || row.state === 'running';
+    const observedAt = Math.max(Number(row.updated_at) || 0, Number(row.created_at) || 0);
+    if (!waiting && observedAt < nowSeconds - windowSeconds) continue;
+    const receiptAvailable = !!md || !!json?.valid;
+    let phase; let severity; let message;
+    if (waiting) {
+      if (eff === 'stale_pending') { phase = 'awaiting_receipt'; severity = 'overdue'; message = '超过阈值仍未见受派方回执；请派发方核对进展（不自动重试）'; }
+      else { phase = 'awaiting_receipt'; severity = 'pending'; message = '受派方执行中，尚未回传回执'; }
+    } else if (!receiptAvailable) {
+      phase = 'receipt_missing'; severity = 'overdue';
+      message = row.state === 'failed' ? '任务失败且未见可核对回执；待派发方核对证据与处置' : '任务已结束但缺少可核对回执；待派发方核对或补证';
+    } else {
+      phase = 'receipt_returned'; severity = 'action_required';
+      message = row.state === 'failed' ? '失败/异常回执已回传，待派发方核对处置' : '回执已回传，等待派发方核对闭环';
+    }
+    const fourElements = md ? inspectReceiptFourElements(receiptDir, md.name) : { checked: false, missing: [] };
+    push({
+      id: `legacy:${row.code}`, code: row.code, runtime_kind: 'legacy', source_code: row.from_code, target_code: row.to_code,
+      state: row.state, effective_state: eff, phase, severity, message,
+      receipt_available: receiptAvailable, receipt_verified: false,
+      receipt_kind: md && json?.valid ? 'json+md' : md ? 'md_only' : json?.valid ? 'json_only' : 'none',
+      receipt_four_elements: fourElements,
+      created_at: row.created_at, updated_at: row.updated_at, age_seconds: Math.max(0, Math.round(nowSeconds - observedAt)),
+    });
+  }
+  for (const row of hostRows) {
+    if (!row.from_code) continue;
+    const waiting = row.state === 'pending' || row.state === 'running';
+    const observedAt = Math.max(Number(row.updated_at) || 0, Number(row.created_at) || 0);
+    if (!waiting && observedAt < nowSeconds - windowSeconds) continue;
+    const receiptAvailable = row.receipt_md === true;
+    let phase; let severity; let message; let receiptVerified = false;
+    if (waiting) {
+      if (row.effective_state === 'stale_pending') { phase = 'awaiting_receipt'; severity = 'overdue'; message = 'Host 原生执行超过阈值仍未见回执；请派发方核对进展（不自动重试）'; }
+      else { phase = 'awaiting_receipt'; severity = 'pending'; message = 'Host 原生执行中，尚未回传签名回执'; }
+    } else if (!receiptAvailable) {
+      phase = 'receipt_missing'; severity = 'overdue';
+      message = row.state === 'failed' ? 'Host 执行失败且未见可核对回执；待派发方核对证据与处置' : 'Host 执行已结束但未见回执文件；待派发方核对或补证';
+    } else if (row.verified === true) {
+      phase = 'receipt_returned'; severity = 'action_required'; receiptVerified = true;
+      message = 'Host 回执已回传且验证通过，等待派发方核对闭环';
+    } else if (row.state === 'failed') {
+      phase = 'receipt_returned'; severity = 'action_required';
+      message = 'Host 失败回执已回传，待派发方核对处置';
+    } else {
+      phase = 'receipt_returned'; severity = 'action_required';
+      message = 'Host 回执已回传但未通过验证，待派发方核对或补证';
+    }
+    const fourElements = receiptAvailable ? inspectReceiptFourElements(hostReceiptDir, `${row.code}.md`) : { checked: false, missing: [] };
+    push({
+      id: `host:${row.code}`, code: row.code, runtime_kind: 'dsh-host-bound', source_code: row.from_code, target_code: row.to_code,
+      state: row.state, effective_state: row.effective_state, phase, severity, message,
+      receipt_available: receiptAvailable, receipt_verified: receiptVerified, receipt_kind: receiptAvailable ? 'md' : 'none',
+      receipt_four_elements: fourElements,
+      created_at: row.created_at, updated_at: row.updated_at, age_seconds: Math.max(0, Math.round(nowSeconds - observedAt)),
+    });
+  }
+  const weight = (r) => r.phase === 'receipt_returned' ? 0 : r.phase === 'receipt_missing' ? 1 : r.severity === 'overdue' ? 2 : 3;
+  reminders.sort((a, b) => weight(a) - weight(b) || (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0) || a.code.localeCompare(b.code));
+  return reminders;
+}
+
 function bump(obj, key, by = 1) {
   obj[key] = (obj[key] || 0) + by;
 }
@@ -491,14 +760,22 @@ export function createDashboard(options = {}) {
   const chainRoot = path.resolve(String(options.chainRoot || path.dirname(registryDir)));
   const boardFile = path.resolve(String(options.boardFile || path.join(registryDir, BOARD_FILENAME)));
   const staleSeconds = Math.max(60, Number(options.staleSeconds) || 1800);
+  const reminderWindowSeconds = Math.max(60, Number(options.reminderWindowSeconds) || 7 * 24 * 60 * 60);
   const nowMs = typeof options.now === 'function' ? options.now : () => Date.now();
   const routerDb = path.resolve(String(options.routerDb || path.join(registryDir, 'router.db')));
   const receiptDir = path.resolve(String(options.receiptDir || path.join(registryDir, 'receipts')));
+  const hostDispatchDb = path.resolve(String(options.hostDispatchDb || path.join(registryDir, 'host_bound_dispatches.db')));
+  const hostReceiptDir = path.resolve(String(options.hostReceiptDir || path.join(registryDir, 'host-bound-receipts')));
+  const hostControlFile = path.resolve(String(options.hostControlFile || path.join(registryDir, 'host-runtime', 'worker-control.json')));
+  const orchestrationDb = path.resolve(String(options.orchestrationDb || path.join(chainRoot, 'orchestrator', 'orchestration.db')));
   const ledgerCandidates = [
     path.join(path.dirname(chainRoot), '链式启动台账.md'),
     path.join(chainRoot, '链式启动台账.md'),
   ];
   const ledgerFile = path.resolve(String(options.ledgerFile || ledgerCandidates.find((p) => fs.existsSync(p)) || ledgerCandidates[0]));
+  const ledgerSealRoot = path.resolve(String(options.sealRoot || path.join(chainRoot, 'ledger-seals')));
+  const ledgerSealsPage = Math.max(1, Number(options.ledgerSealsPage) || 1);
+  const ledgerSealsPageSize = Math.max(1, Math.min(200, Number(options.ledgerSealsPageSize) || 20));
   const dispatchDir = path.resolve(String(options.dispatchDir || path.join(registryDir, 'dispatches')));
   const registryFile = path.join(registryDir, 'registry.json');
   const rolesFile = path.join(registryDir, 'roles.json');
@@ -518,6 +795,8 @@ export function createDashboard(options = {}) {
     const nowIso = isoNow(ms);
     const warnings = [];
     const { projects, sessions, roles, activeCodes } = registry();
+    const selfRegistrationRead = readSelfRegistrations(registryDir, warnings);
+    const selfRegistrations = selfRegistrationRead.registrations;
     const boardRead = readBoardFile(boardFile);
     if (!boardRead.ok) warnings.push(boardRead.error);
     const board = boardRead.board;
@@ -527,6 +806,12 @@ export function createDashboard(options = {}) {
 
     const dbResult = readDispatchRows(routerDb);
     if (dbResult.warning) warnings.push(dbResult.warning);
+    const hostResult = readHostDispatchRows(hostDispatchDb, hostReceiptDir, nowSeconds, staleSeconds);
+    if (hostResult.warning) warnings.push(hostResult.warning);
+    const hostRows = hostResult.rows;
+    const hostRuntime = readHostRuntimeControl(hostControlFile, ms);
+    const orchestration = readOrchestrationSummary(orchestrationDb);
+    if (orchestration.warning) warnings.push(orchestration.warning);
     const receiptSet = readReceipts(receiptDir);
     if (receiptSet.invalid.length) warnings.push(`有 ${receiptSet.invalid.length} 个结构化回执无法解析或缺少必填字段。`);
     const rows = dbResult.rows;
@@ -594,14 +879,53 @@ export function createDashboard(options = {}) {
       };
     });
 
+    const allReceiptReminders = deriveReceiptReminders({
+      rows, hostRows, receiptSet, receiptDir, hostReceiptDir,
+      nowSeconds, staleSeconds, windowSeconds: reminderWindowSeconds,
+    });
+    const receiptReminders = allReceiptReminders.slice(0, 50);
+    const receiptReminderSummary = {
+      total: allReceiptReminders.length,
+      displayed: receiptReminders.length,
+      awaiting_receipt: allReceiptReminders.filter((r) => r.phase === 'awaiting_receipt').length,
+      awaiting_overdue: allReceiptReminders.filter((r) => r.phase === 'awaiting_receipt' && r.severity === 'overdue').length,
+      receipt_returned: allReceiptReminders.filter((r) => r.phase === 'receipt_returned').length,
+      receipt_missing: allReceiptReminders.filter((r) => r.phase === 'receipt_missing').length,
+      window_seconds: reminderWindowSeconds,
+      read_only: true, persisted: false, auto_acknowledged: false,
+    };
+
     const registryTitle = (code, role) => sessionByCode.get(code)?.title || role?.main_task || code;
+    const selfRegistrationView = (record) => record ? { display_name: record.display_name, responsibility: record.responsibility, functions: [...record.functions], projects: [...record.projects], updated_at: record.updated_at, registration_kind: 'self-declared' } : null;
+    // Single source of truth for project membership projection used by both the registry pool and board participants.
+    const projectProjection = (code, role, legacyHint = null) => {
+      const legacyProjectCode = legacyHint || role?.project || null;
+      const selfRegistration = selfRegistrations.get(String(code).toUpperCase()) || null;
+      // Self-registration replaces legacy single-project metadata. An empty declaration means no project membership.
+      const projectCodes = selfRegistration ? [...selfRegistration.projects] : (legacyProjectCode ? [legacyProjectCode] : []);
+      const projectCode = projectCodes[0] || null;
+      const projectNames = Object.fromEntries(projectCodes.map((project) => [project, projectByCode.get(String(project))?.name || project]));
+      return {
+        project: projectCode,
+        project_name: projectCode ? (projectNames[projectCode] || projectCode) : (selfRegistration ? '未归属项目' : '未分组'),
+        projects: projectCodes,
+        project_names: projectNames,
+        legacy_project: legacyProjectCode,
+        self_registered: !!selfRegistration,
+        self_registration: selfRegistrationView(selfRegistration),
+        display_name: selfRegistration?.display_name || '',
+        responsibility: selfRegistration?.responsibility || '',
+        functions: selfRegistration ? [...selfRegistration.functions] : [],
+      };
+    };
     const participants = board.participants.map((p) => {
       const group = groupById.get(p.group_id) || board.groups[0];
       const groupDef = COLLAB_MODES[group.mode] || COLLAB_MODES[DEFAULT_COLLAB_MODE];
       const role = roles[p.code] || null;
-      const projectCode = p.project || role?.project || null;
-      const project = projectCode ? projectByCode.get(String(projectCode)) : null;
+      const projectView = projectProjection(p.code, role, p.project || null);
       const own = rows.filter((r) => r.code === p.code || r.from_code === p.code || r.to_code === p.code);
+      const ownHost = hostRows.filter((r) => r.code === p.code || r.from_code === p.code || r.to_code === p.code);
+      const sourceReminders = allReceiptReminders.filter((r) => r.source_code === p.code);
       let lastAt = null;
       let lastState = null;
       let activeCount = 0;
@@ -618,13 +942,28 @@ export function createDashboard(options = {}) {
         if (r.state === 'failed') failedCount += 1;
         if (r.state === 'done') doneCount += 1;
       }
+      let hostLastAt = null;
+      let hostLastState = null;
+      let hostVerified = 0;
+      let hostFailed = 0;
+      let hostActive = 0;
+      for (const r of ownHost) {
+        const at = Math.max(r.updated_at || 0, r.created_at || 0);
+        if (at > (hostLastAt || 0)) { hostLastAt = at; hostLastState = r.effective_state; }
+        if (at > (lastAt || 0)) { lastAt = at; lastState = r.effective_state; }
+        if (r.effective_state === 'verified') { hostVerified += 1; doneCount += 1; }
+        else if (r.state === 'failed') { hostFailed += 1; failedCount += 1; }
+        else if (r.state === 'pending' || r.state === 'running') {
+          hostActive += 1;
+          if (r.effective_state === 'stale_pending') staleCount += 1; else activeCount += 1;
+        }
+      }
       return {
         ...p,
         registered: !!role && !role.link_only,
-        registered_status: role ? (role.status || (role.link_only ? 'link_only' : 'executable')) : 'not_registered',
+        registered_status: role ? (role.link_only ? 'link_only' : (role.status || 'executable')) : 'not_registered',
         title: p.title || (role ? registryTitle(p.code, role) : p.code),
-        project: projectCode,
-        project_name: project?.name || projectCode || '未分组',
+        ...projectView,
         main_task: role?.main_task || '',
         boundary: role?.boundary || '',
         group_name: group.name,
@@ -632,9 +971,9 @@ export function createDashboard(options = {}) {
         group_mode_label: groupDef.label,
         is_center: group.center_id === p.id,
         stats: {
-          total: own.length,
-          as_source: own.filter((r) => r.from_code === p.code).length,
-          as_target: own.filter((r) => r.to_code === p.code).length,
+          total: own.length + ownHost.length,
+          as_source: own.filter((r) => r.from_code === p.code).length + ownHost.filter((r) => r.from_code === p.code).length,
+          as_target: own.filter((r) => r.to_code === p.code).length + ownHost.filter((r) => r.to_code === p.code).length,
           as_temp_session: own.filter((r) => r.code === p.code).length,
           active: activeCount,
           stale: staleCount,
@@ -642,13 +981,21 @@ export function createDashboard(options = {}) {
           done: doneCount,
           last_at: lastAt,
           last_state: lastState,
+          host_total: ownHost.length,
+          host_verified: hostVerified,
+          host_failed: hostFailed,
+          host_active: hostActive,
+          host_last_at: hostLastAt,
+          host_last_state: hostLastState,
+          awaiting_receipt: sourceReminders.filter((r) => r.phase === 'awaiting_receipt').length,
+          receipt_review: sourceReminders.filter((r) => r.phase === 'receipt_returned' || r.phase === 'receipt_missing').length,
         },
       };
     });
 
     const pool = Object.entries(roles).map(([code, role]) => {
-      const status = role?.status || (role?.link_only ? 'link_only' : 'executable');
-      const projectCode = role?.project || null;
+      const status = role?.link_only ? 'link_only' : (role?.status || 'executable');
+      const projectView = projectProjection(code, role);
       // Execution capability is bound separately, per target session. A board
       // entry or registered role is visibility only and never implies dispatchability.
       let capabilityBound = false;
@@ -658,24 +1005,46 @@ export function createDashboard(options = {}) {
         if (envelope?.schema_version === 1 && envelope?.status === 'bound' && envelope?.target_code === code && envelope?.runtime?.kind === 'dsh-headless-bound') {
           capabilityBound = true;
           capabilityEnvelope = { id: envelope.envelope_id || null, revision: envelope.revision ?? null, model: envelope.model?.model || null, profile: envelope.runtime?.profile || null };
+        } else if (envelope?.schema_version === 2 && envelope?.status === 'bound' && envelope?.target_code === code && envelope?.runtime?.kind === 'dsh-host-bound') {
+          capabilityBound = true;
+          const rawPolicy = envelope.runtime?.read_policy;
+          const readPolicy = rawPolicy && typeof rawPolicy === 'object' && !Array.isArray(rawPolicy) ? {
+            allowed_extensions: Array.isArray(rawPolicy.allowed_extensions) ? rawPolicy.allowed_extensions.filter((x) => typeof x === 'string').slice(0, 20) : [],
+            max_file_bytes: Number.isSafeInteger(rawPolicy.max_file_bytes) ? rawPolicy.max_file_bytes : null,
+            max_total_read_bytes: Number.isSafeInteger(rawPolicy.max_total_read_bytes) ? rawPolicy.max_total_read_bytes : null,
+            max_tool_calls: Number.isSafeInteger(rawPolicy.max_tool_calls) ? rawPolicy.max_tool_calls : null,
+          } : null;
+          capabilityEnvelope = {
+            id: envelope.envelope_id || null, revision: envelope.revision ?? null,
+            model: envelope.model?.model || null, provider: envelope.model?.provider || null,
+            profile: envelope.runtime?.agent_preset || null, runtime_kind: 'dsh-host-bound',
+            permission_mode: envelope.runtime?.permission_mode || null, approval_policy: envelope.runtime?.approval_policy || null,
+            allowed_tools: Array.isArray(envelope.runtime?.allowed_tools) ? envelope.runtime.allowed_tools.filter((x) => typeof x === 'string') : [],
+            timeout_seconds: envelope.runtime?.timeout_seconds ?? null,
+            read_policy: readPolicy,
+          };
         }
       } catch {}
       return {
         code,
-        project: projectCode,
-        project_name: projectByCode.get(String(projectCode))?.name || projectCode || '未分组',
+        ...projectView,
         title: registryTitle(code, role),
         main_task: role?.main_task || '',
         boundary: role?.boundary || '',
         status,
         active: activeCodes.includes(code),
         selectable: status !== 'archived' && !role?.link_only,
+        dispatch_eligible: status !== 'archived' && !role?.link_only,
+        observer_addable: !!role?.link_only && status !== 'archived',
+        link_only: !!role?.link_only,
         capability_bound: capabilityBound,
         capability_envelope: capabilityEnvelope,
+        capability_runtime_kind: capabilityEnvelope ? (capabilityEnvelope.runtime_kind || 'dsh-headless-bound') : null,
       };
     }).sort((a, b) => a.code.localeCompare(b.code));
     const eligiblePool = pool.filter((r) => r.selectable);
     const boundPool = eligiblePool.filter((r) => r.capability_bound);
+    const hostBoundPool = boundPool.filter((r) => r.capability_runtime_kind === 'dsh-host-bound');
     if (eligiblePool.length && boundPool.length < eligiblePool.length) {
       warnings.push(`受派会话执行能力绑定 ${boundPool.length}/${eligiblePool.length}：未绑定的受派目标已禁止实际派发（fail-closed，不回退通用 headless）。`);
     }
@@ -683,7 +1052,8 @@ export function createDashboard(options = {}) {
     const jsonValid = [...receiptSet.json.values()].filter((v) => v.valid).length;
     const jsonTotal = receiptSet.json.size;
     const mdOnly = [...receiptSet.md.keys()].filter((code) => !receiptSet.json.get(code)?.valid).length;
-    const ledger = readLedger(ledgerFile, ms);
+    const ledgerRead = readLedgerWithSeals(ledgerFile, ms, { sealRoot: ledgerSealRoot, page: ledgerSealsPage, pageSize: ledgerSealsPageSize });
+    const ledger = ledgerRead.ledger;
     const groups = board.groups.map((group) => {
       const modeDef = COLLAB_MODES[group.mode] || COLLAB_MODES[DEFAULT_COLLAB_MODE];
       const members = participants.filter((p) => p.group_id === group.id);
@@ -737,7 +1107,13 @@ export function createDashboard(options = {}) {
       collaboration_modes: Object.values(COLLAB_MODES),
       context_levels: CONTEXT_LEVELS,
       context_audit: ledger.context_audit,
-      registry: { projects: projects.map((p) => ({ code: p.code, name: p.name || p.code })), pool },
+      ledger_seals: ledgerRead.ledger_seals,
+      registry: {
+        projects: projects.map((p) => ({ code: p.code, name: p.name || p.code })),
+        pool,
+        self_registrations: [...selfRegistrations.values()].map((record) => ({ session_code: record.session_code, display_name: record.display_name, responsibility: record.responsibility, functions: [...record.functions], projects: [...record.projects], registration_kind: record.registration_kind, updated_at: record.updated_at })),
+        self_registration_invalid: selfRegistrationRead.invalid,
+      },
       summary: {
         dispatch_total: rows.length,
         raw_states: rawCounts,
@@ -762,10 +1138,28 @@ export function createDashboard(options = {}) {
       ledger,
       queue: readQueue(chainRoot),
       recent_dispatches: recentDispatches,
+      receipt_reminders: receiptReminders,
+      receipt_reminders_summary: receiptReminderSummary,
       warnings,
       execution_bindings: {
         eligible_targets: eligiblePool.length, bound_targets: boundPool.length, unbound_targets: eligiblePool.length - boundPool.length,
         legacy_unbound_dispatch_rows: legacyUnboundRows, bound_dispatch_rows: boundDispatchRows, attested_dispatch_rows: attestedDispatchRows,
+        host_bound_targets: hostBoundPool.length, host_bound_dispatch_rows: hostResult.summary.total,
+        host_verified_dispatch_rows: hostResult.summary.verified, host_failed_dispatch_rows: hostResult.summary.failed,
+      },
+      host_execution: {
+        available: hostResult.available,
+        runtime_kind: 'dsh-host-bound',
+        source_db: 'host_bound_dispatches.db',
+        summary: hostResult.summary,
+        rows: hostRows.slice(0, 15),
+        worker: hostRuntime,
+      },
+      orchestration: {
+        available: orchestration.available, source_db: 'orchestrator/orchestration.db',
+        total_plans: orchestration.total_plans, states: orchestration.states,
+        total_attempts: orchestration.total_attempts, verified_attempts: orchestration.verified_attempts, rejected_attempts: orchestration.rejected_attempts,
+        recent_plans: orchestration.recent_plans, read_only: true,
       },
       staleSeconds,
     };
@@ -797,14 +1191,15 @@ export function createDashboard(options = {}) {
       const { roles } = registry();
       const role = roles[code];
       if (!role) throw new DashboardError('role_not_found', '没有找到这个登记角色。', 404);
-      if (role.status === 'archived' || role.link_only) throw new DashboardError('role_not_selectable', '这个角色当前不可执行，不能加入派发参与者。', 409);
+      if (role.status === 'archived') throw new DashboardError('role_not_selectable', '已归档角色不能加入看板。', 409);
+      if (role.link_only && input.kind !== undefined && input.kind !== 'observer') throw new DashboardError('role_link_only_observer_only', '仅链接角色只能作为观察员加入，不可派发或作为执行参与方。', 409);
       if (participants.some((p) => p.code.toLowerCase() === code.toLowerCase())) throw new DashboardError('participant_exists', '这个会话已经在看板中。', 409);
       if (participants.length >= MAX_PARTICIPANTS) throw new DashboardError('board_full', `看板最多保存 ${MAX_PARTICIPANTS} 个参与会话。`, 409);
       changed = {
         id: `p_${randomUUID()}`,
         code,
         source: 'registry',
-        kind: KINDS.has(input.kind) ? input.kind : 'both',
+        kind: role.link_only ? 'observer' : (KINDS.has(input.kind) ? input.kind : 'both'),
         enabled: true,
         title: '',
         project: '',

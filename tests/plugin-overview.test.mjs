@@ -15,6 +15,7 @@ async function loadTool() {
   fs.writeFileSync(path.join(work, 'stub-tools.mjs'), 'export function defineTool(x) { return x; }\n');
   fs.writeFileSync(path.join(work, 'plugin-under-test.mjs'), source);
   fs.copyFileSync(path.join(path.dirname(sourceFile), 'dashboard-core.js'), path.join(work, 'dashboard-core.js'));
+  fs.copyFileSync(path.join(path.dirname(sourceFile), 'ledger-seal-reader.js'), path.join(work, 'ledger-seal-reader.js'));
   const mod = await import(pathToFileURL(path.join(work, 'plugin-under-test.mjs')).href);
   let tool;
   const ctx = {

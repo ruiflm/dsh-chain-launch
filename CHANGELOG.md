@@ -2,6 +2,12 @@
 
 All notable changes to Chain Launch are documented here. Format follows Keep a Changelog; versions follow SemVer.
 
+## [Unreleased]
+
+### Changed
+- **Read-only dashboard plugin updated to `1.17.0-beta.1`**: grouped situation overview, on-demand session detail dialogs, self-registration and multi-project membership, capability bindings, Host-native execution evidence, receipts, and read-only ledger-seal segments.
+- Plugin package now supports DSH `>=0.3.0-rc.1 <0.5.0-0` and Node.js 24+.
+
 ## [0.2.0-alpha] - 2026-12-17
 
 ### Added
